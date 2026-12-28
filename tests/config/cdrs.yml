@@ -5,3 +5,13 @@
   basicAuth:
     username: ehrbase_restricted
     password: ehrbase_restricted
+
+# The same EHRbase as a second CDR, for the tests that name more than one
+- id: cloud
+  name: EHRbase (second entry)
+  baseUrl: http://ehrbase-test:8080/ehrbase/rest
+  authMethod: basic
+  basicAuth:
+    username: ehrbase_restricted
+    password: ehrbase_restricted
+  ehrIdSystem: urn:test:cloud:ehr-id

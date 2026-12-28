@@ -1,19 +1,15 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Hl7.Fhir.ElementModel;
-using Hl7.Fhir.Model;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
+using Microsoft.Net.Http.Headers;
 using OpenFhirFirelyPlugin.OpenEhr;
 using OpenFhirFirelyPlugin.Pix;
 using Vonk.Core.Common;
 using Vonk.Core.Context;
 using Vonk.Core.Context.Http;
-using Vonk.Core.ElementModel;
 using Vonk.Core.Repository;
-using Vonk.Fhir;
-using Task = System.Threading.Tasks.Task;
 
 namespace OpenFhirFirelyPlugin.Patient;
 
@@ -31,7 +27,8 @@ public class PatientCreatedHandler
     public async Task InvokeAsync(
         HttpContext httpContext,
         OpenEhrCdrRegistry cdrRegistry,
-        PixManager pixManager,
+        IPixManager pixManager,
+        IPatientStore patients,
         IResourceChangeRepository changeRepository)
     {
         // Only intercept POST to /Patient
@@ -85,76 +82,41 @@ public class PatientCreatedHandler
             ? cdrHeader.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
             : new[] { (string?)null };
 
-        IResource? lastUpdated = null;
-        foreach (var cdrName in cdrNames)
+        List<CdrEntry> cdrs = [];
+        try
         {
-            var resolvedCdrName = cdrRegistry.ResolveName(cdrName);
-            var cdrClient = cdrRegistry.Resolve(cdrName);
+            cdrs = cdrNames.Select(cdrRegistry.ResolveEntry).DistinctBy(cdr => cdr.Id).ToList();
+            await pixManager.ProvisionEhrs(patientId, cdrs);
+            PatientJson.SetEhrIds(doc, await patients.ReadIdentifiers(patientId) ?? []);
+        }
+        catch (Exception ex)
+        {
+            var cdrIds = string.Join(", ", cdrs.Select(cdr => cdr.Id));
+            _logger.LogError(ex,
+                "EHR provisioning failed for patient {PatientId} on CDR '{CdrIds}' — attempting compensating delete",
+                patientId, cdrIds);
+
             try
             {
-                lastUpdated = await pixManager.ProvisionEhrForPatient(patientId, cdrClient, resolvedCdrName, vonkContext);
+                var key = new ResourceKey("Patient", patientId);
+                await changeRepository.Delete(key, vonkContext.InformationModel);
             }
-            catch (Exception ex)
+            catch (Exception deleteEx)
             {
-                _logger.LogError(ex,
-                    "EHR provisioning failed for patient {PatientId} on CDR '{CdrName}' — attempting compensating delete",
-                    patientId, resolvedCdrName);
-
-                try
-                {
-                    var key = new ResourceKey("Patient", patientId);
-                    await changeRepository.Delete(key, vonkContext.InformationModel);
-                }
-                catch (Exception deleteEx)
-                {
-                    _logger.LogError(deleteEx, "Compensating delete of patient {PatientId} also failed", patientId);
-                }
-
-                httpContext.Response.StatusCode = 500;
-                httpContext.Response.ContentType = "application/fhir+json;charset=UTF-8";
-                var errJson = BuildOperationOutcomeJson($"Failed to provision EHR in CDR '{resolvedCdrName}': {ex.Message}");
-                await originalBody.WriteAsync(Encoding.UTF8.GetBytes(errJson));
-                return;
-            }
-        }
-
-        // Patch the identifier(s) from the stored resource into the JSON response
-        if (lastUpdated != null)
-        {
-            var identifiers = ((ISourceNode)lastUpdated).Children("identifier").ToList();
-            var identifierArray = doc["identifier"] as JsonArray ?? new JsonArray();
-
-            // Add any identifiers from stored resource not already in the response JSON
-            var existingSystems = identifierArray
-                .Select(i => i?["system"]?.GetValue<string>())
-                .ToHashSet();
-
-            foreach (var idNode in identifiers)
-            {
-                var system = idNode.Children("system").FirstOrDefault()?.Text;
-                if (system != null && existingSystems.Contains(system)) continue;
-
-                var idObj = new JsonObject();
-                foreach (var child in idNode.Children())
-                    if (!string.IsNullOrEmpty(child.Text))
-                        idObj[child.Name] = child.Text;
-
-                // Handle nested assigner
-                var assigner = idNode.Children("assigner").FirstOrDefault();
-                if (assigner != null)
-                {
-                    var assignerObj = new JsonObject();
-                    foreach (var ac in assigner.Children())
-                        if (!string.IsNullOrEmpty(ac.Text))
-                            assignerObj[ac.Name] = ac.Text;
-                    idObj["assigner"] = assignerObj;
-                }
-
-                identifierArray.Add(idObj);
-                existingSystems.Add(system);
+                _logger.LogError(deleteEx, "Compensating delete of patient {PatientId} also failed", patientId);
             }
 
-            doc["identifier"] = identifierArray;
+            // The headers still describe the Patient that was just deleted
+            httpContext.Response.Headers.Remove(HeaderNames.Location);
+            httpContext.Response.Headers.Remove(HeaderNames.ETag);
+            httpContext.Response.Headers.Remove(HeaderNames.LastModified);
+            httpContext.Response.StatusCode = 500;
+            httpContext.Response.ContentType = "application/fhir+json;charset=UTF-8";
+            var errorBytes = Encoding.UTF8.GetBytes(
+                BuildOperationOutcomeJson($"Failed to provision EHR in CDR '{cdrIds}': {ex.Message}"));
+            httpContext.Response.ContentLength = errorBytes.Length;
+            await originalBody.WriteAsync(errorBytes);
+            return;
         }
 
         var patchedBytes = Encoding.UTF8.GetBytes(doc.ToJsonString(new JsonSerializerOptions { WriteIndented = false }));

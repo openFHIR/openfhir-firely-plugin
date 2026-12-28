@@ -151,7 +151,7 @@ jobs:
       - name: Dump container logs on failure
         if: failure() && steps.secrets-check.outputs.available == 'true'
         run: |
-          for svc in firely openfhir mongodb ehrbase ehrbase-postgres; do
+          for svc in firely pix-manager openfhir mongodb ehrbase ehrbase-postgres; do
             echo "::group::docker compose logs: $svc"
             docker compose -f tests/docker-compose.yml logs --no-color --tail=400 "$svc" 2>&1 || true
             echo "::endgroup::"

@@ -6,6 +6,11 @@ services:
       - "4080:4080"
     environment:
       - VONK_PATH_TO_SETTINGS=/app/config
+      # test.sh runs the collection in local mode, then restarts Firely with PIX_MODE=pixm
+      - VONK_OpenFhirPlugin:Interceptor:Pix:Mode=${PIX_MODE:-local}
+      - VONK_OpenFhirPlugin:Interceptor:Pix:BaseUrl=http://pix-manager:8080/fhir
+      - VONK_OpenFhirPlugin:Interceptor:Pix:PatientIdSystem=http://firely:4080/Patient
+      - VONK_OpenFhirPlugin:Interceptor:Pix:ReportedIdentifierSystems:0=http://example.org/person-number
     volumes:
       - ./config:/app/config
       - ../plugins:/app/plugins:ro
@@ -14,6 +19,15 @@ services:
     depends_on:
       mongodb:
         condition: service_healthy
+
+  pix-manager:
+    image: python:3.12-alpine
+    container_name: pix-manager-test
+    command: ["python", "-u", "/pix-manager-mock.py"]
+    ports:
+      - "4081:8080"
+    volumes:
+      - ./pix-manager-mock.py:/pix-manager-mock.py:ro
 
   openfhir:
     # Pinned for reproducible runs; override locally with e.g.

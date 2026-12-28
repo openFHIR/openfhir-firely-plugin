@@ -85,9 +85,12 @@ docker compose up
 ### Running tests
 
 ```bash
-dotnet test          # unit tests (OpenFhirClient request/response handling, entry stripping)
+dotnet test          # unit tests (openFHIR and PIX manager clients, PIX rules)
 tests/test.sh        # full E2E: Firely + openFHIR + EHRbase stack + Postman collection via newman
 ```
+
+`tests/test.sh` then restarts Firely with `Pix:Mode` `pixm` against a mock PIX manager
+([`tests/pix-manager-mock.py`](tests/pix-manager-mock.py)).
 
 ---
 
@@ -145,6 +148,7 @@ The file is re-read on every request — no restart is required when CDR entries
 | `oauth2.scope` | no | Space-separated scopes added to the token request |
 | `oauth2.authMethod` | no | How to send credentials to the token endpoint: `body` (default) or `basic` |
 | `oauth2.extraParams` | no | Additional key/value pairs added to the token request body (e.g. `audience`) |
+| `ehrIdSystem` | no | Identifier system of this CDR's EHR IDs in a central PIX manager; default `<baseUrl>/openehr/ehr-id` (see [Patient identity](#patient-identity-interceptorpix)) |
 
 The CDR to use on a given request is selected via the `X-OpenEhrCdr` request header, matched
 against the `id` field.
@@ -177,6 +181,80 @@ The configured openFHIR instance must be **version 3.0.0 or newer** — the plug
   }
 }
 ```
+
+### Patient identity (`Interceptor.Pix`)
+
+A patient has a different EHR ID in each CDR. `Interceptor.Pix.Mode` sets where the plugin looks them up:
+
+| Mode | EHR IDs are looked up in |
+|---|---|
+| `local` (default) | the Patient resource in this Firely Server, which has an identifier per CDR |
+| `pixm` | a central patient identifier manager that supports IHE [PIXm](https://profiles.ihe.net/ITI/PIXm/) |
+
+Use `pixm` when something other than this Firely Server also has to find a patient's EHRs, such as an openEHR
+federation gateway or a second FHIR server that writes to the same CDR. The Patient resource still gets a copy of each
+EHR ID, but the PIX manager's answer wins.
+
+```json
+{
+  "OpenFhirPlugin": {
+    "Interceptor": {
+      "Pix": {
+        "Mode": "pixm",
+        "BaseUrl": "http://pix-manager:8080/fhir",
+        "PatientIdSystem": "http://firely:4080/Patient",
+        "ReportedIdentifierSystems": [ "http://fhir.nl/fhir/NamingSystem/bsn" ]
+      }
+    }
+  }
+}
+```
+
+| Property | Required for `pixm` | Description |
+|---|---|---|
+| `BaseUrl` | yes | FHIR base URL of the PIX manager |
+| `PatientIdSystem` | yes | Identifier system under which the PIX manager knows this server's Patient ids. Each FHIR server needs its own |
+| `ReportedIdentifierSystems` | no | Systems of the Patient identifiers to report with an EHR ID, such as a national patient number |
+| `Timeout` | no | Time to wait for each answer, as `hh:mm:ss`; default `00:00:05` |
+| `OAuth2.*` | no | Client credentials for the PIX manager, with the same keys as `OpenFhir.OAuth2` |
+
+Firely Server doesn't start in `pixm` mode without the required settings.
+
+What the plugin sends, always as FHIR R4:
+
+| When | Request |
+|---|---|
+| an EHR ID is needed | `GET /Patient/$ihe-pix?sourceIdentifier=<system>\|<value>&targetSystem=<ehrIdSystem>` (ITI-83), first with the Patient id, then with each reported identifier |
+| an EHR was created or linked, or the Patient was updated | `PUT /Patient?identifier=<ehrIdSystem>\|<EHR ID>` (ITI-104), one per CDR, with only the identifiers: EHR ID, Patient id and the reported ones |
+
+- **The PIX manager must know the identifier systems**: `PatientIdSystem`, the reported ones, and the `ehrIdSystem` of
+  every CDR.
+- **The PIX manager must keep every Patient id reported for an EHR.** A person registered twice, or in two FHIR servers,
+  is reported once per registration. If the last report replaces the others, those registrations find their EHR only by
+  the reported identifiers, and lose it when one of these is corrected.
+- **The PIX manager must refuse a second EHR for one person in one CDR.** The plugin can't prevent it when two servers
+  register the same person at the same moment.
+- **No EHR is created unless the PIX manager says that there is none**: a `200` without a `targetIdentifier` in the
+  CDR's `ehrIdSystem`, or a `404` with an `OperationOutcome` of code `not-found`. On any other answer, or none, the
+  request fails. While the PIX manager is down, patients can't be created and openEHR data can't be stored or queried.
+- **A person registered twice keeps one EHR per CDR**, if both registrations have the same reported identifier.
+- **A Patient update is saved before it is reported.** If the report fails, the client gets a `500` and has to repeat the
+  update. In a batch, that entry has the `500`. A transaction fails as a whole. If a transaction fails after a Patient in
+  it was reported, the PIX manager keeps the reported identifiers until the next update of that Patient.
+- **A failed report can leave an unused EHR**: if the PIX manager goes down between the lookup and the report of a new
+  Patient, the Patient is deleted again, but its EHR stays in the CDR.
+- **Patients created with `PUT` or in a bundle** get their EHR when openEHR data is first stored for them, in both modes.
+  So do those created with a `POST` that isn't answered with the Patient as JSON (`Accept` with XML, or `Prefer` with
+  `return=minimal` or `return=OperationOutcome`).
+- **A copied Patient doesn't get the EHR of the original.** On `POST`, all EHR IDs that came with the Patient are
+  removed. For a copy created in one of the ways in the previous point, storing openEHR data fails until the copied EHR
+  ID is removed from it. The plugin can't tell if the original was never reported, because it is from before the switch.
+  In `local` mode there is no such protection: remove the EHR IDs when copying a Patient.
+- **The PIX manager must answer an unknown EHR ID with that `404`** when it is the `sourceIdentifier`. The plugin takes a
+  `200` to mean that the EHR was already reported for someone.
+- **Patients from before the switch** are reported with their existing EHR the next time data is stored for them. Until
+  then, queries for them find no EHR.
+- **Identifiers stay out of the log**: the plugin doesn't log or trace the addresses of its calls to the PIX manager.
 
 ---
 
@@ -216,7 +294,7 @@ POST /fhir
            │     └─ any resource type → try per-type FHIRPath expressions in order
            │           (e.g. Observation: subject → performer)
            │           filters to references of type Patient, returns first non-blank ID part
-           ├─ look up EHR ID via PIX manager (local patient Firely store)
+           ├─ look up EHR ID via PIX manager (Interceptor.Pix)
            │     └─ if not found → provision new EHR on CDR
            ├─ convert resource to openEHR format via openFHIR POST /$toopenehr?format=canonical
            │     (FHIR Bundle sent directly as the body; the composition JSON comes back in
@@ -278,7 +356,7 @@ GET /fhir/AllergyIntolerance?patient=123
     │
     └─ rule matched
            │
-           ├─ resolve EHR ID via PIX manager (local patient Firely store)
+           ├─ resolve EHR ID via PIX manager (Interceptor.Pix)
            │     └─ if not found → error (no provisioning for query path)
            ├─ build fhirPath (/ResourceType?remaining-params, patient excluded)
            ├─ call openFHIR /openfhir/toaql
@@ -352,7 +430,7 @@ Handles `GET /fhir/Patient/{id}/$summary` and returns an [IPS](https://hl7.org/f
 ```
 GET /fhir/Patient/123/$summary
     │
-    ├─ resolve EHR ID via PIX manager
+    ├─ resolve EHR ID via PIX manager (Interceptor.Pix)
     │
     └─ for each IPS section (AllergyIntolerance, Condition, MedicationStatement, ...)
           ├─ call openFHIR /openfhir/toaql with Ips.TemplateId

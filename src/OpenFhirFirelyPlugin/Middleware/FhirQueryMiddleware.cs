@@ -35,7 +35,7 @@ public class FhirQueryMiddleware
         IOptions<InterceptorOptions> interceptorOptions,
         OpenEhrCdrRegistry cdrRegistry,
         OpenFhirClient openFhirClient,
-        PixManager pixManager)
+        IPixManager pixManager)
     {
         if (!httpContext.Request.Method.Equals("GET", StringComparison.OrdinalIgnoreCase))
         {
@@ -77,11 +77,11 @@ public class FhirQueryMiddleware
             var reqId = !string.IsNullOrWhiteSpace(incomingReqId) ? incomingReqId : Guid.NewGuid().ToString();
 
             var cdrHeader = httpContext.Request.Headers[Constants.TargetCdrHeader].ToString();
-            var resolvedCdrName = cdrRegistry.ResolveName(cdrHeader);
+            var cdrEntry = cdrRegistry.ResolveEntry(cdrHeader);
 
-            var ehrId = await pixManager.ResolveById(patientId, Constants.EhrIdSystem, resolvedCdrName, vonkContext)
+            var ehrId = await pixManager.ResolveEhrId(patientId, cdrEntry)
                 ?? throw new InvalidOperationException(
-                    $"No EHR ID found for patient {patientId} on CDR '{resolvedCdrName}'");
+                    $"No EHR ID found for patient {patientId} on CDR '{cdrEntry.Id}'");
 
             var fhirPath = BuildFhirPath(httpContext.Request, resourceType);
 

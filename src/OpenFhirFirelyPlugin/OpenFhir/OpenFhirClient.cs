@@ -49,7 +49,7 @@ public class OpenFhirClient
     /// <summary>Converts a FHIR JSON resource to an openEHR composition via POST /$toopenehr.</summary>
     public async Task<string> Convert(string fhirJson, string reqId)
     {
-        using var request = NewRequest(HttpMethod.Post, ToOpenEhrPath, reqId);
+        using var request = await NewRequest(HttpMethod.Post, ToOpenEhrPath, reqId);
         request.Content = new StringContent(fhirJson, Encoding.UTF8, FhirJsonMediaType);
 
         using var httpClient = _httpClientFactory.CreateClient("OpenFhir");
@@ -97,7 +97,7 @@ public class OpenFhirClient
     public async Task<ToAqlResponse> GetAql(ToAqlRequest toAqlRequest, string reqId)
     {
         var payload = JsonSerializer.Serialize(toAqlRequest, JsonOptions);
-        using var request = NewRequest(HttpMethod.Post, ToAqlPath, reqId);
+        using var request = await NewRequest(HttpMethod.Post, ToAqlPath, reqId);
         request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
 
         using var httpClient = _httpClientFactory.CreateClient("OpenFhir");
@@ -121,7 +121,7 @@ public class OpenFhirClient
     {
         var payload = BuildToFhirParameters(rows, templateId, ehrId, patientReference);
 
-        using var request = NewRequest(HttpMethod.Post, ToFhirPath, reqId);
+        using var request = await NewRequest(HttpMethod.Post, ToFhirPath, reqId);
         request.Content = new StringContent(payload, Encoding.UTF8, FhirJsonMediaType);
 
         using var httpClient = _httpClientFactory.CreateClient("OpenFhir");
@@ -385,14 +385,14 @@ public class OpenFhirClient
         }
     }
 
-    private HttpRequestMessage NewRequest(HttpMethod method, string path, string reqId)
+    private async Task<HttpRequestMessage> NewRequest(HttpMethod method, string path, string reqId)
     {
         var effectiveReqId = !string.IsNullOrWhiteSpace(reqId) ? reqId : Guid.NewGuid().ToString();
         var request = new HttpRequestMessage(method, path);
         request.Headers.Add("x-req-id", effectiveReqId);
 
         if (_tokenProvider != null)
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _tokenProvider.GetToken());
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await _tokenProvider.GetTokenAsync());
 
         return request;
     }

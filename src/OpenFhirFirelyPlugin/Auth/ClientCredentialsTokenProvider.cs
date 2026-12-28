@@ -16,7 +16,7 @@ public class ClientCredentialsTokenProvider
     private readonly ClientCredentialsConfig _config;
     private readonly IHttpClientFactory _httpClientFactory;
 
-    private readonly object _lock = new();
+    private readonly SemaphoreSlim _lock = new(1, 1);
     private string? _cachedToken;
     private DateTime _tokenExpiry = DateTime.MinValue;
 
@@ -27,17 +27,22 @@ public class ClientCredentialsTokenProvider
     }
 
     /// <summary>Returns a valid Bearer token, fetching a new one when expired or near expiry.</summary>
-    public string GetToken()
+    public async Task<string> GetTokenAsync(CancellationToken cancellationToken = default)
     {
-        lock (_lock)
+        await _lock.WaitAsync(cancellationToken);
+        try
         {
             if (_cachedToken == null || DateTime.UtcNow >= _tokenExpiry.AddSeconds(-ExpiryMarginSeconds))
-                FetchToken();
+                await FetchToken(cancellationToken);
             return _cachedToken!;
+        }
+        finally
+        {
+            _lock.Release();
         }
     }
 
-    private void FetchToken()
+    private async Task FetchToken(CancellationToken cancellationToken)
     {
         var isBasic = string.Equals(_config.AuthMethod, "basic", StringComparison.OrdinalIgnoreCase);
 
@@ -69,8 +74,8 @@ public class ClientCredentialsTokenProvider
             request.Headers.Authorization = new AuthenticationHeaderValue("Basic", credentials);
         }
 
-        var response = httpClient.Send(request);
-        var body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+        var response = await httpClient.SendAsync(request, cancellationToken);
+        var body = await response.Content.ReadAsStringAsync(cancellationToken);
 
         if (!response.IsSuccessStatusCode)
             throw new InvalidOperationException(

@@ -47,7 +47,7 @@ public class OpenEhrCdrClient
         using var httpClient = CreateHttpClient();
         using var request = new HttpRequestMessage(HttpMethod.Post, _entry.BaseUrl + CreateEhrPath);
         request.Content = new StringContent(string.Empty, Encoding.UTF8, "application/json");
-        AddAuth(request);
+        await AddAuth(request);
 
         var response = await httpClient.SendAsync(request);
         var body = await response.Content.ReadAsStringAsync();
@@ -71,7 +71,7 @@ public class OpenEhrCdrClient
             _entry.BaseUrl + string.Format(StorePath, ehrId));
         request.Content = new StringContent(openEhrPayload, Encoding.UTF8, "application/json");
         request.Headers.Add("Prefer", "return=representation");
-        AddAuth(request);
+        await AddAuth(request);
 
         var response = await httpClient.SendAsync(request);
         var body = await response.Content.ReadAsStringAsync();
@@ -90,7 +90,7 @@ public class OpenEhrCdrClient
         var payload = JsonSerializer.Serialize(new AqlRequest(aql));
         using var request = new HttpRequestMessage(HttpMethod.Post, _entry.BaseUrl + AqlPath);
         request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
-        AddAuth(request);
+        await AddAuth(request);
 
         var response = await httpClient.SendAsync(request);
         var body = await response.Content.ReadAsStringAsync();
@@ -104,11 +104,11 @@ public class OpenEhrCdrClient
 
     private HttpClient CreateHttpClient() => _httpClientFactory.CreateClient();
 
-    private void AddAuth(HttpRequestMessage request)
+    private async Task AddAuth(HttpRequestMessage request)
     {
         if (_tokenProvider != null)
         {
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _tokenProvider.GetToken());
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await _tokenProvider.GetTokenAsync());
         }
         else if (_basicAuthHeader != null)
         {
