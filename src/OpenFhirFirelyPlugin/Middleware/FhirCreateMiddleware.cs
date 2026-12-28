@@ -104,7 +104,7 @@ public class FhirCreateMiddleware
         IOptions<InterceptorOptions> interceptorOptions,
         OpenEhrCdrRegistry cdrRegistry,
         OpenFhirClient openFhirClient,
-        PixManager pixManager)
+        IPixManager pixManager)
     {
         if (!httpContext.Request.Method.Equals("POST", StringComparison.OrdinalIgnoreCase))
         {
@@ -161,7 +161,6 @@ public class FhirCreateMiddleware
             var (request, args, response) = vonkContext.Parts();
             var cdrEntry = cdrRegistry.ResolveEntry(cdrHeader);
             var cdrClient = cdrRegistry.Resolve(cdrHeader);
-            var resolvedCdrName = cdrEntry.Id;
 
             var fhirSerializer = FhirVersionHelper.GetSerializer(informationModel);
             var patientId = ExtractPatientReferenceIdPart(resource, fhirSerializer);
@@ -169,13 +168,7 @@ public class FhirCreateMiddleware
                 throw new InvalidOperationException(
                     $"Could not extract patient reference from resource {resource.TypeName}/{resource.Id}");
 
-            var ehrId = await pixManager.ResolveById(patientId, Constants.EhrIdSystem, resolvedCdrName, vonkContext);
-            if (ehrId == null)
-            {
-                await pixManager.ProvisionEhrForPatient(patientId, cdrClient, resolvedCdrName, vonkContext);
-                ehrId = await pixManager.ResolveById(patientId, Constants.EhrIdSystem, resolvedCdrName, vonkContext)
-                    ?? throw new InvalidOperationException($"EHR ID still not found for patient {patientId} after provisioning");
-            }
+            var ehrId = await pixManager.EnsureEhr(patientId, cdrEntry);
 
             var bundleJson = fhirSerializer.SerializeToString(ToBundle(resource));
             var openEhrPayload = await openFhirClient.Convert(bundleJson, reqId);

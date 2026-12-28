@@ -44,7 +44,9 @@ public static class OpenFhirPluginConfiguration
         services.TryAddScoped<OpenEhrCdrFileLoader>();
         services.TryAddScoped<OpenEhrCdrRegistry>();
         services.TryAddScoped<OpenFhirClient>();
-        services.TryAddScoped<PixManager>();
+        services.TryAddScoped<IPatientStore, VonkPatientStore>();
+        services.AddPixManager(
+            configuration.GetSection("OpenFhirPlugin:Interceptor:Pix").Get<PixOptions>() ?? new PixOptions(), logger);
         services.TryAddScoped<IpsSummaryService>();
         services.AddHttpContextAccessor();
 

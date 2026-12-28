@@ -6,6 +6,7 @@ public class InterceptorOptions
     public FhirCreateFilterOptions FhirCreateFilter { get; set; } = new();
     public FhirQueryFilterOptions FhirQueryFilter { get; set; } = new();
     public IpsOptions Ips { get; set; } = new();
+    public PixOptions Pix { get; set; } = new();
 }
 
 public class IpsOptions

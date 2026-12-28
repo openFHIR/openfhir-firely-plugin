@@ -13,6 +13,26 @@ the referenced Vonk SDK version.
 
 ## [Unreleased]
 
+### Added
+
+- `OpenFhirPlugin:Interceptor:Pix:Mode` `pixm` looks EHR IDs up in a central IHE PIXm patient identifier manager and
+  reports every EHR there, so that other systems can find a patient's EHRs too. The default, `local`, keeps them on the
+  Patient in Firely Server as before.
+- `ehrIdSystem` in the CDR registry file: the identifier system of a CDR's EHR IDs in the PIX manager.
+
+### Changed
+
+- Creating a Patient with the same CDR more than once in `X-OpenEhrCdr` creates one EHR there, not one per mention.
+- YamlDotNet updated to 18.x, for [GHSA-r5w3-c3gf-w53h](https://github.com/advisories/GHSA-r5w3-c3gf-w53h).
+
+### Fixed
+
+- Creating a Patient in several CDRs (`X-OpenEhrCdr: local,cloud`) returns the EHR ID of every CDR, not only the first.
+- Creating a Patient that already has an EHR ID for the same CDR replaces that ID. Before, the Patient had both, and data
+  was stored in the EHR it came with.
+- When no EHR can be created for a new Patient, the client gets the complete error. The response was cut off, and
+  pointed at the Patient that had just been deleted.
+
 ## [2.0.0] - 2026-09-04
 
 - **Firely Server:** 6.5 or later (Vonk SDK `6.5-*`)

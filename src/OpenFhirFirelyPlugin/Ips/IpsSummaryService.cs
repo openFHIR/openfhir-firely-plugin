@@ -33,7 +33,7 @@ public class IpsSummaryService
         "/Specimen",
     };
 
-    private readonly PixManager _pixManager;
+    private readonly IPixManager _pixManager;
     private readonly OpenEhrCdrRegistry _cdrRegistry;
     private readonly OpenFhirClient _openFhirClient;
     private readonly IHttpContextAccessor _httpContextAccessor;
@@ -41,7 +41,7 @@ public class IpsSummaryService
     private readonly string _ipsTemplateId;
 
     public IpsSummaryService(
-        PixManager pixManager,
+        IPixManager pixManager,
         OpenEhrCdrRegistry cdrRegistry,
         OpenFhirClient openFhirClient,
         IHttpContextAccessor httpContextAccessor,
@@ -76,14 +76,14 @@ public class IpsSummaryService
         _logger.LogInformation("$summary called for patient {PatientId}, reqId={ReqId}", patientId, reqId);
 
         var cdrHeader = httpRequest?.Headers[Constants.TargetCdrHeader].ToString();
-        var resolvedCdrName = _cdrRegistry.ResolveName(cdrHeader);
+        var cdrEntry = _cdrRegistry.ResolveEntry(cdrHeader);
 
-        var ehrId = await _pixManager.ResolveById(patientId, Constants.EhrIdSystem, resolvedCdrName, ctx);
+        var ehrId = await _pixManager.ResolveEhrId(patientId, cdrEntry);
         if (ehrId == null)
         {
             await WriteOperationOutcome(404, OperationOutcome.IssueSeverity.Error,
                 OperationOutcome.IssueType.NotFound,
-                $"No EHR ID found for patient {patientId} on CDR '{resolvedCdrName}'");
+                $"No EHR ID found for patient {patientId} on CDR '{cdrEntry.Id}'");
             return;
         }
 

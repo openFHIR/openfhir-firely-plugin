@@ -18,20 +18,8 @@ public class OpenEhrCdrRegistry
         _logger = logger;
     }
 
-    /// <summary>Returns the canonical CDR id that <see cref="Resolve"/> would select.</summary>
-    public string ResolveName(string? cdrId)
-    {
-        var entries = _fileLoader.Load();
-        if (!string.IsNullOrWhiteSpace(cdrId))
-        {
-            foreach (var entry in entries)
-            {
-                if (cdrId == entry.Id)
-                    return cdrId;
-            }
-        }
-        return entries[0].Id;
-    }
+    /// <summary>All configured CDRs, in file order.</summary>
+    public IReadOnlyList<CdrEntry> Entries() => _fileLoader.Load();
 
     /// <summary>Returns the <see cref="CdrEntry"/> for the given CDR id, falling back to first entry.</summary>
     public CdrEntry ResolveEntry(string? cdrId)

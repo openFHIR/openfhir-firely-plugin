@@ -16,7 +16,7 @@
     <PackageReference Include="Vonk.Fhir.R3"                Version="6.5-*" ExcludeAssets="runtime" />
     <PackageReference Include="Vonk.Fhir.R4"                Version="6.5-*" ExcludeAssets="runtime" />
     <PackageReference Include="Vonk.Fhir.R5"                Version="6.5-*" ExcludeAssets="runtime" />
-    <PackageReference Include="YamlDotNet"                   Version="16.*" />
+    <PackageReference Include="YamlDotNet"                   Version="18.*" />
   </ItemGroup>
   <!-- Alias conflicting FHIR version assemblies so FhirVersionHelper.cs can reference them
        without CS0433 type ambiguity. Hl7.Fhir.R4 remains the default (global) alias. -->
