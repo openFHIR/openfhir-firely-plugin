@@ -9,12 +9,21 @@ end box
 
 participant "openFHIR" as openfhir
 participant "openEHR CDR" as cdr
+participant "PIX manager\n(only in pixm mode)" as pix
 
 consumer -> facade : FHIR Search Query\n(e.g. GET /fhir/AllergyIntolerance?patient=123)\n[X-OpenEhrCdr: <cdr-id>]
 
-facade -> firely : PIX lookup — read Patient,\nfind EHR ID for target CDR
+alt Pix.Mode = local (default)
+    facade -> firely : read Patient, find the EHR ID\nfor the target CDR among its identifiers
+    firely --> facade : ehrId, or none
+else Pix.Mode = pixm
+    facade -> pix : GET /Patient/$ihe-pix (ITI-83)\nby Patient id, else by reported identifiers
+    pix --> facade : ehrId, or none
+end
 
-facade -> openfhir : /openfhir/toaql (templateId, ehrId, fhirPath)
+note over facade : no EHR ID, or no clear answer from\nthe PIX manager: the request fails
+
+facade -> openfhir : /openfhir/toaql (ehrId, fhirPath)
 
 openfhir --> facade : AQL(s)
 

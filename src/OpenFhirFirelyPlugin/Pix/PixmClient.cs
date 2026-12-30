@@ -42,11 +42,17 @@ public class PixmClient
     /// <exception cref="PixException">For every other answer, and for no answer at all.</exception>
     public async Task<string?> FindIdentifier(PatientIdentifier source, string targetSystem)
     {
-        var values = await Lookup(source, targetSystem) ?? [];
+        var values = await FindIdentifiers(source, targetSystem);
         if (values.Count > 1)
             throw new PixException($"PIX manager knows {values.Count} identifiers in {targetSystem} for one patient");
         return values.SingleOrDefault();
     }
+
+    /// <summary>ITI-83: every identifier that the patient known by <paramref name="source"/> has in
+    /// <paramref name="targetSystem"/>. Empty only when the PIX manager says so.</summary>
+    /// <exception cref="PixException">When it gives no usable answer.</exception>
+    public async Task<IReadOnlyList<string>> FindIdentifiers(PatientIdentifier source, string targetSystem) =>
+        await Lookup(source, targetSystem) ?? [];
 
     /// <summary>ITI-83: whether the PIX manager knows <paramref name="source"/> at all.</summary>
     /// <exception cref="PixException">When it gives no usable answer.</exception>

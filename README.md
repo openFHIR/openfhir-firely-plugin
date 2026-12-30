@@ -23,6 +23,19 @@ Compositions and vice versa using configurable template-based mappings.
 
 ## How it works
 
+### Finding a patient's EHR
+
+Every flow below starts by finding the EHR that the patient has in the target CDR. `Interceptor.Pix.Mode` sets where the
+plugin looks:
+
+- **`local`** (default): on the Patient in this Firely Server, which has an identifier per CDR.
+- **`pixm`**: in a central patient identifier manager that supports IHE [PIXm](https://profiles.ihe.net/ITI/PIXm/). The
+  plugin also reports every EHR there, so that other systems can find a patient's EHRs too.
+
+A Patient created with a `POST` gets its EHR straight away. In `pixm` mode, a corrected patient identifier, such as a
+national patient number, is reported again when the Patient is updated. See
+[Patient identity](#patient-identity-interceptorpix) for the settings, and for what the PIX manager has to support.
+
 ### Storing FHIR data in openEHR
 
 When a FHIR resource is posted with a profile that matches a configured list, the plugin
@@ -61,6 +74,8 @@ into a standard Firely Server deployment — no modifications to Firely itself a
 - .NET 8
 - Firely Server 6.5+ (with a license allowing you to run custom plugins)
 - openFHIR >= 3.0.0
+- Only for `pixm` mode: a patient identifier manager that supports IHE PIXm
+  (see [Patient identity](#patient-identity-interceptorpix))
 
 ### Running a whole stack with Docker Compose
 
@@ -226,6 +241,7 @@ What the plugin sends, always as FHIR R4:
 |---|---|
 | an EHR ID is needed | `GET /Patient/$ihe-pix?sourceIdentifier=<system>\|<value>&targetSystem=<ehrIdSystem>` (ITI-83), first with the Patient id, then with each reported identifier |
 | an EHR was created or linked, or the Patient was updated | `PUT /Patient?identifier=<ehrIdSystem>\|<EHR ID>` (ITI-104), one per CDR, with only the identifiers: EHR ID, Patient id and the reported ones |
+| a Patient with EHRs in more than one CDR was updated | first `GET /Patient/$ihe-pix?sourceIdentifier=<ehrIdSystem>\|<EHR ID>&targetSystem=<system>` (ITI-83) for each EHR, with `PatientIdSystem` and each of `ReportedIdentifierSystems`, to be able to restore what the PIX manager had |
 
 - **The PIX manager must know the identifier systems**: `PatientIdSystem`, the reported ones, and the `ehrIdSystem` of
   every CDR.
@@ -241,6 +257,12 @@ What the plugin sends, always as FHIR R4:
 - **A Patient update is saved before it is reported.** If the report fails, the client gets a `500` and has to repeat the
   update. In a batch, that entry has the `500`. A transaction fails as a whole. If a transaction fails after a Patient in
   it was reported, the PIX manager keeps the reported identifiers until the next update of that Patient.
+- **A corrected identifier is reported for all of a Patient's EHRs or for none.** If the Patient has EHRs in more than
+  one CDR and one of the reports fails, the old identifiers are reported again. Only if that fails too, for example
+  because the PIX manager went down in between, can the PIX manager be left with both. The log names the patient and the
+  CDR; correct that record there.
+- **A correction that could not be reported is made up for** when the update is repeated, or when data is first stored
+  for the Patient in another CDR. Until then, the PIX manager has the old identifiers.
 - **A failed report can leave an unused EHR**: if the PIX manager goes down between the lookup and the report of a new
   Patient, the Patient is deleted again, but its EHR stays in the CDR.
 - **Patients created with `PUT` or in a bundle** get their EHR when openEHR data is first stored for them, in both modes.
@@ -270,7 +292,8 @@ routing them to an openEHR CDR instead of letting Firely store them, when a conf
 A request is intercepted when **all** of the following are true:
 
 1. The HTTP method is `POST`
-2. The `X-OpenEhrCdr` request header is present and is not `fhir` (requests explicitly targeting Firely pass through)
+2. The `X-OpenEhrCdr` request header is not `fhir` (requests explicitly targeting Firely pass through; without the
+   header, the first CDR in the registry is used)
 3. The parsed FHIR resource has at least one entry in `meta.profile` that matches a URL in
    `InterceptedProfiles`
 
@@ -283,7 +306,7 @@ entry resource is also checked in order.
 POST /fhir
     │
     ├─ not POST?                         → pass through to Firely
-    ├─ no or "fhir" X-OpenEhrCdr header? → pass through to Firely
+    ├─ X-OpenEhrCdr header is "fhir"?    → pass through to Firely
     ├─ body not parseable as FHIR?       → pass through to Firely
     ├─ no configured profile matched?    → pass through to Firely (logged at INFO)
     │
@@ -294,8 +317,12 @@ POST /fhir
            │     └─ any resource type → try per-type FHIRPath expressions in order
            │           (e.g. Observation: subject → performer)
            │           filters to references of type Patient, returns first non-blank ID part
-           ├─ look up EHR ID via PIX manager (Interceptor.Pix)
-           │     └─ if not found → provision new EHR on CDR
+           ├─ look up EHR ID (Interceptor.Pix)
+           │     ├─ local → on the Patient in Firely
+           │     ├─ pixm  → in the PIX manager (no clear answer → error, no EHR is created)
+           │     └─ if not found → provision new EHR on CDR, save its ID on the Patient,
+           │                       and in pixm mode report it to the PIX manager (an EHR ID that is
+           │                       on the Patient but was never reported is used instead of a new EHR)
            ├─ convert resource to openEHR format via openFHIR POST /$toopenehr?format=canonical
            │     (FHIR Bundle sent directly as the body; the composition JSON comes back in
            │      Parameters.parameter[name=composition].valueString; engine warnings in the
@@ -356,7 +383,7 @@ GET /fhir/AllergyIntolerance?patient=123
     │
     └─ rule matched
            │
-           ├─ resolve EHR ID via PIX manager (Interceptor.Pix)
+           ├─ resolve EHR ID (Interceptor.Pix): on the Patient (local) or in the PIX manager (pixm)
            │     └─ if not found → error (no provisioning for query path)
            ├─ build fhirPath (/ResourceType?remaining-params, patient excluded)
            ├─ call openFHIR /openfhir/toaql
@@ -430,7 +457,8 @@ Handles `GET /fhir/Patient/{id}/$summary` and returns an [IPS](https://hl7.org/f
 ```
 GET /fhir/Patient/123/$summary
     │
-    ├─ resolve EHR ID via PIX manager (Interceptor.Pix)
+    ├─ resolve EHR ID (Interceptor.Pix): on the Patient (local) or in the PIX manager (pixm)
+    │     └─ if not found → HTTP 404 (no provisioning for the summary)
     │
     └─ for each IPS section (AllergyIntolerance, Condition, MedicationStatement, ...)
           ├─ call openFHIR /openfhir/toaql with Ips.TemplateId

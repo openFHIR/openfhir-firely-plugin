@@ -18,6 +18,8 @@ the referenced Vonk SDK version.
 - `OpenFhirPlugin:Interceptor:Pix:Mode` `pixm` looks EHR IDs up in a central IHE PIXm patient identifier manager and
   reports every EHR there, so that other systems can find a patient's EHRs too. The default, `local`, keeps them on the
   Patient in Firely Server as before.
+- In `pixm` mode, a corrected patient identifier is reported for all of the Patient's EHRs. If one of the reports fails,
+  the client gets an error, and a Patient with EHRs in several CDRs has the old identifiers reported again.
 - `ehrIdSystem` in the CDR registry file: the identifier system of a CDR's EHR IDs in the PIX manager.
 
 ### Changed

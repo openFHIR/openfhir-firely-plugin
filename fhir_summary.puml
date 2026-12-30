@@ -10,12 +10,19 @@ end box
 
 participant "openFHIR" as openfhir
 participant "openEHR CDR" as cdr
+participant "PIX manager\n(only in pixm mode)" as pix
 
 consumer -> facade : GET /fhir/Patient/{id}/$summary
 
-facade -> firely : read Patient by id
+alt Pix.Mode = local (default)
+    facade -> firely : read Patient, find the EHR ID\nfor the target CDR among its identifiers
+    firely --> facade : ehrId, or none
+else Pix.Mode = pixm
+    facade -> pix : GET /Patient/$ihe-pix (ITI-83)\nby Patient id, else by reported identifiers
+    pix --> facade : ehrId, or none
+end
 
-facade -> facade : resolve EHR ID via PIX manager
+note over facade : no EHR ID: HTTP 404
 
 loop for each configured FHIR path
     facade -> openfhir : /openfhir/toaql (templateId, ehrId, fhirPath)
