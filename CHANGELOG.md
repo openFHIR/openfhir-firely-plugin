@@ -13,6 +13,10 @@ the referenced Vonk SDK version.
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-30
+
+- **Firely Server:** 6.5 or later (Vonk SDK `6.5-*`)
+
 ### Added
 
 - `OpenFhirPlugin:Interceptor:Pix:Mode` `pixm` looks EHR IDs up in a central IHE PIXm patient identifier manager and
@@ -100,7 +104,8 @@ Firely Server (.NET 8) plugin.
 - `$summary` operation producing an International Patient Summary from openEHR data.
 - Multi-CDR configuration via `cdrs.yml`.
 
-[Unreleased]: https://github.com/openFHIR/openfhir-firely-plugin/compare/2.0.0...HEAD
+[Unreleased]: https://github.com/openFHIR/openfhir-firely-plugin/compare/2.1.0...HEAD
+[2.1.0]: https://github.com/openFHIR/openfhir-firely-plugin/compare/2.0.0...2.1.0
 [2.0.0]: https://github.com/openFHIR/openfhir-firely-plugin/compare/1.1.0...2.0.0
 [1.1.0]: https://github.com/openFHIR/openfhir-firely-plugin/compare/1.0.0...1.1.0
 [1.0.0]: https://github.com/openFHIR/openfhir-firely-plugin/releases/tag/1.0.0
