@@ -235,6 +235,18 @@ for answer in "$BODY" "$STORED"; do
 done
 ok "pixm: a patient copied from another one gets its own EHR"
 
+create_patient 990000600 "$R4" -H 'X-OpenEhrCdr: local,cloud'
+request PUT "/Patient/$PATIENT_ID" "$(patient 990000601 "$PATIENT_ID")"
+[ "$STATUS" = 200 ] || fail "pixm: correcting the person number of a patient with two EHRs answered $STATUS: $BODY"
+# known <person number> → the EHRs that the PIX manager has under that number, as cdr:ehr id
+known() {
+    curl -s http://localhost:4081/records | json "' '.join(sorted(k.replace('http://ehrbase:8080/ehrbase/rest/openehr/ehr-id|', 'local:')\
+        .replace('urn:test:cloud:ehr-id|', 'cloud:') for k, r in d.items() if '$PERSON_SYSTEM|$1' in r))"
+}
+[ "$(known 990000601)" = "${EHR_IDS#* } ${EHR_IDS% *}" ] || fail "pixm: not every EHR has the corrected number: $(known 990000601)"
+[ -z "$(known 990000600)" ] || fail "pixm: the PIX manager still has the old person number: $(known 990000600)"
+ok "pixm: a corrected person number replaces the old one for the EHRs in both CDRs"
+
 create_patient 990000300
 EHR_ID=${EHR_IDS#local:}
 # expect_reported <how> <person number>

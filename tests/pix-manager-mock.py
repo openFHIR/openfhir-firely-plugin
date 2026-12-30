@@ -4,8 +4,9 @@
   GET /fhir/Patient/$ihe-pix?sourceIdentifier=<s>|<v>&targetSystem=<uri>   ITI-83 query
   GET /records                                                             what was fed, for assertions
 
-Records that share an identifier in a trusted domain (any domain that does not end in /ehr-id) belong to one
-person, and links are followed from there.
+Records that share an identifier in a trusted domain (any domain that does not end in ehr-id) belong to one
+person, and links are followed from there. Records with different person numbers are never one person: the
+query answers 409 when the source identifier is in two such records.
 """
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,15 +15,22 @@ from urllib.parse import parse_qs, urlsplit
 records = {}  # feed key -> set of "system|value"
 
 
-def person(token):
-    """Every identifier of the person that token belongs to, or an empty set."""
-    found = set().union(*(ids for ids in records.values() if token in ids))
+def person(record):
+    """Every identifier of the person that this record is about."""
+    found = set(record)
     while True:
-        trusted = {t for t in found if not t.split("|")[0].endswith("/ehr-id")}
+        trusted = {t for t in found if not t.split("|")[0].endswith("ehr-id")}
         linked = found.union(*(ids for ids in records.values() if ids & trusted))
         if linked == found:
-            return found
+            break
         found = linked
+    numbers = {t for t in found if t.split("|")[0].endswith("/person-number")}
+    return frozenset(record if len(numbers) > 1 else found)
+
+
+def persons(token):
+    """The persons that token may belong to. More than one if their records contradict each other."""
+    return {person(ids) for ids in records.values() if token in ids}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -54,9 +62,12 @@ class Handler(BaseHTTPRequestHandler):
         if url.path != "/fhir/Patient/$ihe-pix":
             return self.outcome(404, "processing")
         query = parse_qs(url.query)
-        known = person(query["sourceIdentifier"][0])
-        if not known:
+        found = persons(query["sourceIdentifier"][0])
+        if not found:
             return self.outcome(404, "not-found")
+        if len(found) > 1:
+            return self.outcome(409, "multiple-matches")
+        known = found.pop()
         target = query["targetSystem"][0]
         self.answer(200, {"resourceType": "Parameters", "parameter": [
             {"name": "targetIdentifier", "valueIdentifier": {"system": target, "value": t.split("|", 1)[1]}}

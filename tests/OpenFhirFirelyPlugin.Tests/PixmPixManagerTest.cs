@@ -38,6 +38,10 @@ public sealed class PixmPixManagerTest : IDisposable
     private int? _pixStatus;
     private string _pixBody = "";
     private bool _feedDown;
+    /// <summary>Feeds under a key that ends in this are stored, but answered with an error.</summary>
+    private string? _unansweredFeed;
+    /// <summary>The PIX manager stops accepting feeds after this many.</summary>
+    private int _feedsLeft = int.MaxValue;
     private bool _cdrBDown;
 
     private readonly PatientStore _patients = new();
@@ -287,6 +291,87 @@ public sealed class PixmPixManagerTest : IDisposable
 
         Assert.Equal(2, _pixRecords.Count);
         Assert.All(_pixRecords.Values, ids => Assert.Contains(Bsn + "|" + CorrectedBsnValue, ids));
+        Assert.All(_pixRecords.Values, ids => Assert.DoesNotContain(Bsn + "|" + BsnValue, ids));
+        Assert.Equal("ehr-1", await _manager.ResolveEhrId("123", _cdrA));
+        Assert.Equal("ehr-2", await _manager.ResolveEhrId("123", _cdrB));
+    }
+
+    [Theory]
+    [InlineData("ehr-1")]
+    [InlineData("ehr-2")]
+    public async Task FailedReportRestoresTheOldIdentifiersOfEveryEhr(string unanswered)
+    {
+        await _manager.ProvisionEhrs("123", [_cdrA, _cdrB]);
+        var reported = Records();
+        // the update is saved before it is reported
+        _patients.Add("123", new PatientIdentifier(Bsn, CorrectedBsnValue));
+        var saved = (await _patients.ReadIdentifiers("123"))!;
+
+        // repeating the update can fail too, when Firely no longer has the old identifiers
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            _unansweredFeed = unanswered;
+            await Assert.ThrowsAsync<PixException>(() => _manager.OnPatientUpdated("123", saved));
+            Assert.Equal(reported, Records());
+            Assert.Equal("ehr-1", await _manager.ResolveEhrId("123", _cdrA));
+        }
+
+        _unansweredFeed = null;
+        await _manager.OnPatientUpdated("123", saved);
+        Assert.All(_pixRecords.Values, ids => Assert.Contains(Bsn + "|" + CorrectedBsnValue, ids));
+    }
+
+    [Fact]
+    public async Task RestoringKeepsTheEhrOfAnotherRegistrationAsItWas()
+    {
+        // one person, registered twice: 123 with a wrong number and an EHR in a, 456 with the right one and an EHR in b
+        await _manager.ProvisionEhrs("123", [_cdrA]);
+        _patients.Add("456", new PatientIdentifier(Bsn, CorrectedBsnValue));
+        await _manager.ProvisionEhrs("456", [_cdrB]);
+        var reported = Records();
+
+        _unansweredFeed = "ehr-2";
+        await Assert.ThrowsAsync<PixException>(
+            () => _manager.OnPatientUpdated("123", [new(Bsn, CorrectedBsnValue)]));
+
+        Assert.Equal(reported, Records());
+    }
+
+    [Fact]
+    public async Task EhrCreatedAfterAFailedCorrectionDoesNotContradictTheOthers()
+    {
+        await _manager.ProvisionEhrs("123", [_cdrA]);
+        _patients.Add("123", new PatientIdentifier(Bsn, CorrectedBsnValue));
+        var saved = (await _patients.ReadIdentifiers("123"))!;
+        _feedDown = true;
+        await Assert.ThrowsAsync<PixException>(() => _manager.OnPatientUpdated("123", saved));
+
+        // the correction can't be reported yet, so there must be no new EHR either
+        await Assert.ThrowsAsync<PixException>(() => _manager.EnsureEhr("123", _cdrB));
+        Assert.Equal(1, _ehrsCreated);
+
+        // data is stored before the client repeats the update
+        _feedDown = false;
+        Assert.Equal("ehr-2", await _manager.EnsureEhr("123", _cdrB));
+
+        Assert.Equal("ehr-1", await _manager.ResolveEhrId("123", _cdrA));
+        Assert.All(_pixRecords.Values, ids => Assert.Contains(Bsn + "|" + CorrectedBsnValue, ids));
+    }
+
+    [Fact]
+    public async Task TheFirstFailureIsReportedWhenTheOldIdentifiersCannotBeRestored()
+    {
+        await _manager.ProvisionEhrs("123", [_cdrA, _cdrB]);
+        _feedsLeft = 1; // the second report gets a 503, and restoring gets 502s
+
+        var ex = await Assert.ThrowsAsync<PixException>(
+            () => _manager.OnPatientUpdated("123", [new(Bsn, CorrectedBsnValue)]));
+
+        Assert.Equal("PIX manager feed failed with status 503", ex.Message);
+        foreach (var cdr in new[] { "a", "b" })
+            Assert.Contains(_logs.Messages, message => message.Contains($"patient 123 for its EHR in CDR '{cdr}'"));
+        Assert.All(_logs.Messages, message => Assert.DoesNotContain(BsnValue, message));
+        Assert.All(_logs.Messages, message => Assert.DoesNotContain(CorrectedBsnValue, message));
     }
 
     [Fact]
@@ -423,6 +508,10 @@ public sealed class PixmPixManagerTest : IDisposable
     private IEnumerable<string> Copies(string patientId) => _patients.Patients[patientId]
         .Where(id => id.System == EhrIdSystem).Select(id => $"{id.AssignerDisplay}:{id.Value}");
 
+    /// <summary>What the PIX manager has now, one line per record.</summary>
+    private List<string> Records() => _pixRecords
+        .Select(record => record.Key + ": " + string.Join(", ", record.Value)).Order().ToList();
+
     private static int FreePort()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -470,11 +559,13 @@ public sealed class PixmPixManagerTest : IDisposable
         {
             if (_feedDown)
                 return (503, "");
+            if (_feedsLeft-- <= 0)
+                return (_feedsLeft == -1 ? 503 : 502, "");
             using var patient = JsonDocument.Parse(request.InputStream);
             _pixRecords[query["identifier"]!] = patient.RootElement.GetProperty("identifier").EnumerateArray()
                 .Select(id => id.GetProperty("system").GetString() + "|" + id.GetProperty("value").GetString())
                 .ToList();
-            return (201, "");
+            return (_unansweredFeed != null && query["identifier"]!.EndsWith(_unansweredFeed) ? 503 : 201, "");
         }
         return path == "/pix/fhir/Patient/$ihe-pix"
             ? PixQuery(query["sourceIdentifier"]!, query["targetSystem"]!)
@@ -488,6 +579,9 @@ public sealed class PixmPixManagerTest : IDisposable
         var known = _pixRecords.Values.Where(ids => ids.Contains(source)).SelectMany(ids => ids).ToList();
         if (known.Count == 0)
             return (404, """{"resourceType":"OperationOutcome","issue":[{"severity":"error","code":"not-found"}]}""");
+        // Two values of a number that a person has only one of: these records can't be one person
+        if (known.Where(token => token.StartsWith(Bsn + "|")).Distinct().Count() > 1)
+            return (409, "");
         var targets = known.Where(token => token.StartsWith(targetSystem + "|")).Select(object (token) => new
         {
             name = "targetIdentifier",
